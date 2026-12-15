@@ -1,0 +1,1039 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>鹈鹕飞车 · Pelican Ride</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;height:100vh;height:100dvh;display:grid;place-items:center;background:#102f42;overflow:hidden}
+canvas{display:block;width:min(960px,100vw,177.7778vh);width:min(960px,100vw,177.7778dvh);height:auto;box-shadow:0 18px 70px #041b2e88;touch-action:none;user-select:none;cursor:pointer}
+</style>
+</head>
+<body>
+<canvas id="game" width="960" height="540" aria-label="鹈鹕飞车。按数字 1 至 4 或点选模式，按方向键上、W、空格或轻触跳跃，空中可再跳一次。H 查看游戏玩法，C 打开骑行护照，B 进入首领冒险，M 切换音效，G 进入车库，D 查看每日挑战，F 查看海洋图鉴。制作人员：文科。">请使用支持 Canvas 的浏览器。</canvas>
+<script>
+'use strict';
+const canvas=document.getElementById('game'), c=canvas.getContext('2d');
+const ink='#153750',paper='#fff9e5',red='#f34a3e',gold='#ffcb41',tau=Math.PI*2;
+const ground=449, riderX=181, key='pelicanRide.best.v1';
+const rides=[
+  {name:'无尽骑行',rule:'三颗心，挑战连击纪录',color:'#64dfc3',key},
+  {name:'限时抢鱼',rule:'45 秒冲分，撞击扣 3 秒',color:gold,key:key+'.rush'},
+  {name:'海岸闯关',rule:'收鱼、连跳、摘星三关',color:'#ff9e81',key:key+'.tour'},
+  {name:'群岛远征',rule:'五岛接力 · 自选强化',color:'#c3afff',key:key+'.islands'}
+];
+const stages=[
+  {name:'浅湾渔港',task:'收集小鱼',goal:16,groups:6,hint:'跟着鱼群的弧线跳跃'},
+  {name:'礁石长堤',task:'连续避障',goal:4,groups:8,hint:'碰撞会中断连续避障，留意双障碍'},
+  {name:'星光海角',task:'摘取海星',goal:4,groups:7,hint:'接近最高点时再跳一次，摘取海星'}
+];
+for(const r of rides){
+  r.best=0;
+  try{r.best=Math.max(0,parseInt(localStorage.getItem(r.key),10)||0)}catch{}
+}
+let mode='intro',ride=0,stage=0,score=0,lives=3,clock=0,road=0,speed=0,height=0,vy=0;
+let shield=0,buffer=0,finish=0,objects=[],effects=[],next=0,group=0;
+let jumps=0,combo=0,comboTime=0,peak=0,magnet=0,bubble=false,remaining=0;
+let fishCount=0,streak=0,stars=0,checkpoint=0,endAt=Infinity,elapsed=0;
+const progress=()=>stage===0?fishCount:stage===1?streak:stars;
+const multiplier=()=>Math.min(4,1+Math.floor(combo/5));
+
+// 所有物件都使用局部坐标，绘制结束后恢复画布状态。
+function at(x,y,scale,draw,angle=0){
+  c.save();c.translate(x,y);c.rotate(angle);c.scale(scale,scale);draw();c.restore();
+}
+function paint(p,fill,stroke,width){
+  if(fill){c.fillStyle=fill;c.fill(p)}
+  if(stroke){c.strokeStyle=stroke;c.lineWidth=width;c.stroke(p)}
+}
+function path(d,f,s,w=3){paint(new Path2D(d),f,s,w)}
+function line(d,s=ink,w=3){path(d,null,s,w)}
+function oval(x,y,a,b,f,s,w=3){let p=new Path2D();p.ellipse(x,y,a,b,0,0,tau);paint(p,f,s,w)}
+function box(x,y,w,h,f,r=0,s,l=3){let p=new Path2D();p.roundRect(x,y,w,h,r);paint(p,f,s,l)}
+function text(t,x,y,size,f=ink,s,w=3){
+  c.font=`1000 ${size}px system-ui,sans-serif`;c.textAlign='center';c.textBaseline='middle';
+  if(s){c.strokeStyle=s;c.lineWidth=w;c.strokeText(t,x,y)}
+  c.fillStyle=f;c.fillText(t,x,y);
+}
+function spark(x,y,r,f=paper){at(x,y,r,()=>path('M0 -1Q.1 -.1 .8 0Q.1 .1 0 1Q-.1 .1 -.8 0Q-.1 -.1 0 -1',f))}
+function repeatLayer(period,factor,draw){
+  for(let x=-(road*factor%period);x<960;x+=period)at(x,0,1,draw);
+}
+c.lineCap=c.lineJoin='round';
+const sky=c.createLinearGradient(0,0,0,310);
+sky.addColorStop(0,'#51c8ef');sky.addColorStop(1,'#d0f6ed');
+function cloud(x,y,k){at(x,y,k,()=>{
+  path('M-93 0Q-88 -15 -66 -14Q-57 -48 -24 -39C-6 -94 58 -71 57 -32Q82 -33 86 -15Q108 -16 115 0Z',paper);
+  line('M-114 9H-65M43 9H83M96 9H102',paper,5);
+})}
+function coast(){
+  box(0,0,960,540,sky);
+  oval(836,103,77,77,'#ffffff38');oval(836,103,64,64,'#ffdf74');
+  repeatLayer(1150,.045,()=>{cloud(43,159,1.2);cloud(366,77,.45);cloud(755,223,.74);cloud(961,145,.85)});
+  for(let i=0;i<3;i++)at(80+i*52,90-i*18+Math.sin(clock*1.8+i)*5,.7+i*.16,()=>line('M-15 -3Q-5 -5 0 4Q5 -6 15 -6',ink,3));
+  repeatLayer(790,.11,()=>{
+    path('M0 290V256Q47 230 96 254Q168 186 236 238Q288 265 331 251Q400 215 476 255Q532 267 578 250Q624 215 697 252Q744 280 790 256V290Z','#80cece');
+    path('M0 294V274Q80 250 162 275Q273 216 389 273Q478 244 558 271Q634 212 749 274H790V294Z','#4fb4be');
+  });
+  box(0,284,960,110,'#1caac2');box(0,284,960,5,paper);box(0,311,960,61,'#26c4ce');
+  repeatLayer(1110,.19,()=>{
+    at(870,275,1,()=>{
+      path('M-113 26L-73 7L-64 -8L-20 -15L24 -13L42 0L86 6L111 26Z','#347389');
+      path('M-82 12L-63 -12L20 -18L48 1L8 -5L-7 1L-48 -2L-54 9Z','#67b67e');
+      path('M-18 -14L-11 -86H11L18 -14Z',paper,ink,2);
+      path('M-12 -73H12L14 -56H-14ZM-16 -36H16L17 -19H-17Z',red);
+      box(-9,-103,18,17,gold,1,ink,2);box(-16,-89,32,5,ink);
+      path('M-15 -103L0 -115L15 -103Z',red,ink,2);line('M0 -115V-122M0 -102V-90',ink,2);
+      box(-4,-48,8,9,ink,3);box(-5,-25,10,12,ink,3);
+    });
+    at(419,310+Math.sin(clock*2)*2,.8,()=>{
+      path('M-36 0H33L20 12H-22Z','#316b89');path('M-3 -61V-5H-32ZM3 -45L29 -5H3Z',paper);
+      path('M-3 -61V-40H-14Z',red);line('M-30 16H32',paper,3);
+    });
+  });
+  repeatLayer(277,.33,()=>{
+    for(let i=0;i<8;i++)box((i*97)%260,298+i*9,13+(i*31)%65,3,i%3?'#aef4e7':'#f5ffff',2);
+    path('M0 369Q32 348 76 362T153 360T226 362Q251 367 277 369V387H0Z','#a7f1db');
+  });
+  box(0,374,960,32,'#ffe6a3');
+  repeatLayer(134,.75,()=>{
+    box(10,346,13,55,'#427689',2);box(10,346,6,48,'#fff4cc',2);
+    box(0,352,134,11,'#558da0');box(0,352,134,5,paper);box(0,379,134,5,'#65969a');
+  });
+  box(0,398,960,142,'#52657a');box(0,396,960,7,'#fff3c5');box(0,403,960,7,'#384f69');
+  repeatLayer(148,1,()=>{
+    box(0,396,74,7,'#f06d53');box(9,485,86,6,'#ffe09a',3);
+    box(48,466,28,3,'#435973',2);box(86,421,31,3,'#667d8f',2);box(2,501,18,3,'#435973',2);
+  });
+  box(0,517,960,5,'#fff3ca');box(0,522,960,18,'#34495f');
+}
+
+function wheel(x){at(x,-30,1,()=>{
+  oval(0,0,28,28,'#ffffff25',ink,6);oval(0,0,24,24,null,paper,2);
+  at(0,0,1,()=>{
+    for(let i=0;i<6;i++)at(0,0,1,()=>line('M0 -23V23','#d1edf0',1.5),i*Math.PI/6);
+    box(-3,-22,6,9,gold,2,ink,1.5);
+  },road/30);
+  oval(0,0,5,5,paper,ink,2);
+})}
+function leg(a,far){
+  const x=-3+15*Math.cos(a),y=-31+15*Math.sin(a),k=10+.52*x;
+  const d=`M-20 -93L${k} ${y/2-33}L${x} ${y-4}`;
+  line(d,ink,9);line(d,far?'#df803b':'#ffad35',4.8);
+  at(x,y,1,()=>{
+    path('M-5 -8Q-1 -11 3 -7Q16 -8 15 -2Q10 1 -5 -1Z','#ffac38',ink,2.5);
+    line('M-6 1H12',ink,3.5);
+  });
+}
+const bookKey='pelicanRide.passport.v1';
+const suits=[
+  ['珊瑚红',red,'初始配色','',0],
+  ['海盐蓝','#238bed','累计收鱼','total',50],
+  ['薄荷绿','#12b585','最长连击','chain',25],
+  ['晚霞紫','#a569f6','海岸通关','coast',1],
+  ['日耀金','#ffae18','五岛通关','islands',1]
+];
+const book={total:0,chain:0,coast:0,islands:0,suit:0,shells:0,wing:0,net:0,hub:0,day:0,task0:0,task1:0,task2:0,fish0:0,fish1:0,fish2:0,fish3:0,fish4:0,fish5:0,cleared:0,secret:0,muted:0};
+try{
+  const data=JSON.parse(localStorage.getItem(bookKey));
+  for(const k in book)if(Number.isSafeInteger(data?.[k])&&data[k]>=0)book[k]=data[k];
+}catch{}
+function unlocked(i){const suit=suits[i];return i===0||!!suit&&book[suit[3]]>=suit[4]}
+if(!unlocked(book.suit))book.suit=0;
+let notice='',noticeUntil=0;
+function saveBook(){try{localStorage.setItem(bookKey,JSON.stringify(book))}catch{}}
+function equip(i){if(unlocked(i)){book.suit=i;saveBook()}}
+function advance(k,n){
+  const suit=suits.find(row=>row[3]===k);
+  if(book[k]<suit[4]&&n>=suit[4]){
+    notice=`解锁 ${suit[0]} · 回首页换装`;noticeUntil=clock+3;
+  }
+  book[k]=n;
+}
+const gear=[
+  ['wing','滑翔翼','每级延长滑翔 0.15 秒'],
+  ['net','集鱼网','每级扩大收鱼范围 10 像素'],
+  ['hub','轻量轮毂','每级缩短翻转时间 0.05 秒']
+];
+const prices=[40,100,180];
+for(const [k] of gear)book[k]=Math.min(book[k],prices.length);
+let earned=0,garageTip='';
+function buy(i){
+  const [k,name]=gear[i],cost=prices[book[k]];
+  if(!cost){garageTip=name+'已满级';return}
+  if(book.shells<cost){garageTip=`还差 ${cost-book.shells} 枚贝壳`;return}
+  chime(440,660,880);book.shells-=cost;book[k]++;saveBook();garageTip=`${name}升至 ${book[k]} 级`;
+}
+function shell(x,y,k=1){at(x,y,k,()=>{
+  path('M-6 12L-17 -2Q-20 -10 -12 -10Q-9 -17 -4 -14Q0 -19 5 -14Q11 -16 13 -9Q21 -7 16 0L6 12Z',gold,ink,2.5);
+  line('M-10 -7L-4 6M0 -11V5M10 -7L4 6','#cf782e',2);line('M-5 11H5',ink,3);
+})}
+const glideDuration=()=>.4+.15*book.wing;
+const flipDuration=()=>.55-.05*book.hub;
+function garage(){
+  box(0,0,960,540,'#102b48a8');box(49,28,862,486,paper,31,ink,5);
+  text('海滨车库',190,80,36);box(399,55,169,48,ink,24);shell(432,80);text(book.shells,505,79,23,gold);
+  box(746,54,133,52,ink,22);text('返回首页',812,80,21,paper);
+  gear.forEach(([k,name,detail],i)=>{
+    const y=169+i*97,level=book[k],price=prices[level];
+    box(82,y-41,796,83,'#ddf1eb',18);oval(125,y,26,26,ink);text(i+1,125,y,24,gold);
+    text(name,226,y-11,23);for(let n=0;n<3;n++)box(172+n*38,y+13,32,8,n<level?'#00a989':'#a8c8c8',4);
+    text(detail,451,y-10,19);text(['滑翔 '+glideDuration().toFixed(2)+' 秒','范围 +'+level*10+' 像素','翻转 '+flipDuration().toFixed(2)+' 秒'][i],451,y+17,16,'#396675');
+    box(634,y-27,220,54,price&&book.shells>=price?gold:paper,20,ink);
+    text(price?`升级 · ${price} 贝壳`:'已满级',744,y,21);
+  });
+  text(garageTip||'按 1 / 2 / 3 或点升级，所有模式永久生效',480,438,20);
+  text('小鱼 +1  ·  海星 +5  ·  完整空翻每圈 +3  ·  升级只消耗游戏内贝壳',480,477,17);
+}
+let spin=0,turn=0,tricks=0,trickScore=0,glide=0,gliding=false;
+const holds=new Set();
+function resetAir(){spin=turn=tricks=trickScore=glide=0;gliding=false}
+function flip(dir){if(mode==='play'&&height>0&&!spin&&tricks<2)spin=dir}
+function award(points,shells){
+  if(dash)points*=2;
+  score+=points;earned+=shells;book.shells+=shells;
+  if(shells)saveBook();
+  const r=currentRide();
+  if(score>r.best){r.best=score;try{localStorage.setItem(r.key,String(score))}catch{}}
+  return points;
+}
+function airborne(dt){
+  if(spin){
+    turn+=dt/flipDuration();
+    if(turn>=1){trickScore+=spin>0?100:150;tricks++;turn=spin=0}
+  }
+  gliding=holds.size>0&&vy<0&&glide>0&&!spin;
+  if(gliding){glide-=dt*(weather===1 ? .65 : 1);vy=Math.max(-120,vy)}
+  height=Math.max(0,height+vy*dt-750*dt*dt);
+  vy=height?vy-1500*dt:0;
+  if(height||!jumps)return;
+  if(spin||tricks){
+    if(tricks)mission('flip',tricks);
+    const points=tricks?award(trickScore+(spin?0:100),3*tricks):0;
+    const label=spin?'未转完':tricks===2?'双翻落地':'完美落地';
+    effects.push({x:240,y:ground-140,time:.86,label:points?`${label} +${points}`:label});
+  }
+  jumps=0;resetAir();
+}
+function rider(){
+  const color=suits[book.suit][1];
+  const a=road/34,bob=Math.sin(a*2)*1.5;
+  wheel(-51);wheel(51);leg(a+Math.PI,true);
+  line('M-51 -36L-3 -41A10 10 0 1 1 -3 -21L-51 -25Z',ink,2.5);
+  const frame='M-51 -30L-16 -76L-3 -31L34 -76H-16M-51 -30L-3 -31M28 -94L51 -30';
+  line(frame,ink,8.5);line(frame,color,4.5);line('M-12 -77H24M5 -42L29 -71','#ffffff88',1.2);
+  line('M-16 -76L-20 -88M28 -94L39 -106H24',ink,7);line('M28 -94L39 -106','#cce8ee',3);
+  line('M-32 -87H-9',ink,9);line('M-32 -88H-11','#a55a44',4);
+  oval(-3,-31,10,10,'#bad6db',ink,3);
+  line(`M-3 -31l${15*Math.cos(a)} ${15*Math.sin(a)}`,ink,4);
+  oval(-3,-31,3,3,ink);leg(a,false);
+  at(0,bob,1,()=>{
+    // 尾羽、身体、长颈和脑袋连成一个轮廓。
+    path('M-46 -112L-74 -126L-68 -115L-80 -116Q-69 -99 -39 -100Z','#416883',ink);
+    path('M-62 -125Q-37 -147 -11 -128Q-1 -122 -2 -140L-8 -153L-15 -155L-9 -160L-17 -166L-7 -167C-4 -198 45 -197 46 -163Q48 -144 26 -138C11 -127 35 -99 -1 -89Q-39 -82 -62 -125Z',paper,ink,3.5);
+    path('M-51 -112Q-25 -86 3 -100Q17 -106 13 -125Q25 -91 -10 -90Q-38 -90 -51 -112','#afdae2');
+    // 围巾末端随风摆动。
+    const t=Math.sin(clock*10)*6;
+    path(`M4 -137C-24 -132 -39 ${-162+t} -79 ${-147+t}L-66 ${-141+t}L-74 ${-133+t}C-39 ${-149+t} -26 -119 6 -126Z`,color,ink);
+    line(`M-52 ${-149+t*.7}l5 10`,paper,3);
+    path('M-5 -139Q8 -134 19 -140L20 -130Q11 -125 -5 -129Z',color,ink);
+    oval(-4,-133,6,6,color,ink,2.5);
+    // 大喉囊和上喙。
+    path('M26 -156Q30 -115 66 -132Q81 -139 90 -153Z','#ff9038',ink,3.2);
+    line('M36 -145Q43 -128 62 -136','#ffcd69',3);
+    path('M27 -163Q30 -170 42 -167L85 -159Q96 -157 91 -149L85 -153L28 -153Q24 -156 27 -163Z','#ffb526',ink,3.2);
+    line('M46 -163L75 -158','#ffed95',2.5);oval(36,-161,2.8,1.5,ink);
+    oval(21,-166,8,10,'white',ink,2.4);
+    if(shield>.65)line('M18 -169L24 -163M24 -169L18 -163',ink,2);
+    else{oval(24,-166,4.6,6.2,ink);oval(25,-169,1.6,1.6,'white')}
+    oval(8,-154,6,3,'#ffb29a');
+    path('M-11 -173C-12 -205 32 -211 42 -182L50 -178Q53 -173 48 -171Q15 -178 -11 -170Z',color,ink,3.4);
+    path('M4 -197Q10 -200 14 -199Q23 -191 22 -176L14 -176Q14 -190 4 -197',paper);
+    line('M-5 -182L-1 -188M26 -192L31 -186',ink,3.5);line('M-7 -171L2 -157',ink,3);
+    oval(1,-172,3.4,3.4,gold,ink,1.5);
+    path('M-46 -118C-37 -136 -16 -119 -2 -115L28 -111Q39 -105 29 -101Q19 -98 10 -101Q6 -95 -8 -99C-19 -94 -48 -102 -46 -118Z',paper,ink,3.3);
+    line('M-25 -109Q-16 -103 -8 -101M-9 -108Q0 -103 12 -102','#83bacb',2);
+  });
+}
+const species=[
+  ['金鳞沙丁鱼',gold,10,'全时段'],['珊瑚小丑鱼','#ff7944',20,'全时段'],['蓝鳍金枪鱼','#57bcff',35,'阵雨限定'],
+  ['翡翠飞鱼','#50ebbc',40,'顺风限定'],['月光灯笼鱼','#b8a0ff',50,'星夜限定'],['霞光锦鲤','#ff86b5',80,'晴天限定']
+];
+const skies=[['晴天','锦鲤出没',5],['顺风','滑翔更久',3],['阵雨','收鱼 +10 分',2],['星夜','灯笼鱼出没',4]];
+let weather=0,skyTime=0,fishSerial=0;
+function weatherLayer(){
+  if(weather===1){
+    for(let i=0;i<11;i++)at(1050-(i*123+skyTime*330)%1200,102+i*29,1,()=>line('M0 0H74M39 8H95','#ffffffaa',3));
+  }else if(weather===2){
+    box(0,0,960,540,'#19427355');
+    for(let i=0;i<88;i++){
+      const y=(i*137+skyTime*550)%560;
+      at((i*197+1100-y*.34)%1000,y,1,()=>line('M0 0l-6 18','#e0fbff99',2));
+    }
+  }else if(weather===3){
+    box(0,0,960,540,'#16114aa6');oval(836,103,46,46,paper);oval(852,88,41,41,'#595887');
+    for(let i=0;i<33;i++)spark((i*293)%960,80+(i*37)%170,3+2*Math.sin(clock*3+i));
+  }
+}
+const missions=[['fish','收集小鱼',45,25],['avoid','安全越过障碍',10,30],['flip','完成空翻',6,30],['star','摘取海星',3,35],['combo','单次连击',15,25],['rare','收集天气限定鱼',5,30]];
+let daily=[];
+function refreshDay(now=new Date()){
+  const stamp=Date.UTC(now.getFullYear(),now.getMonth(),now.getDate())/86400000;
+  if(book.day===stamp&&daily.length)return;
+  daily=[missions[stamp%2],missions[2+Math.floor(stamp/2)%2],missions[4+Math.floor(stamp/3)%2]];
+  if(book.day!==stamp){book.day=stamp;book.task0=book.task1=book.task2=0;saveBook()}
+}
+refreshDay();
+const completed=()=>daily.filter((m,i)=>book['task'+i]>=m[2]).length;
+const discovered=()=>species.filter((_,i)=>book['fish'+i]>0).length;
+function mission(event,n=1){
+  const i=daily.findIndex(m=>m[0]===event);
+  if(i<0)return;
+  const k='task'+i,[,,goal,reward]=daily[i];
+  if(book[k]>=goal)return;
+  book[k]=Math.min(goal,event==='combo'?Math.max(book[k],n):book[k]+n);
+  if(book[k]===goal){
+    const gain=reward+(completed()===3?50:0);
+    book.shells+=gain;earned+=gain;
+    notice=`每日挑战达成 · 贝壳 +${gain}`;noticeUntil=clock+2.5;
+  }
+  // 收鱼、摘星和空翻由 award 统一保存，避障没有单独计分。
+  if(event==='avoid')saveBook();
+}
+function journal(){
+  const tasks=mode==='daily';
+  box(0,0,960,540,'#102b48a8');box(49,28,862,486,paper,31,ink,5);
+  text(tasks?'每日挑战':'海洋图鉴',190,80,36);
+  text(tasks?`${completed()} / 3 完成 · 本地零点刷新`:`已发现 ${discovered()} / 6 种`,513,81,21);
+  box(746,54,133,52,ink,22);text('返回首页',812,80,21,paper);
+  if(tasks){
+    daily.forEach(([,name,goal,reward],i)=>{
+      const y=169+i*100,value=book['task'+i],done=value>=goal;
+      box(84,y-42,792,86,done?'#b3ebcc':'#d9efee',20);
+      text(name,211,y,23);text(`${value} / ${goal}`,472,y-13,20);
+      box(339,y+9,266,12,ink,6);if(value)box(342,y+12,260*value/goal,6,gold,3);
+      shell(664,y,.9);text(done?`已得 ${reward}`:`+${reward} 贝壳`,772,y,21);
+    });
+    text(completed()===3?'全部完成！额外 50 贝壳已到账':'跨局累计，奖励自动到账 · 全部完成再得 50 贝壳',480,459,21);
+  }else{
+    species.forEach(([name,,points,where],i)=>{
+      const x=224+i%3*256,y=199+Math.floor(i/3)*161,count=book['fish'+i];
+      box(x-118,y-75,236,147,count?'#c8eee6':'#e4e7e2',19);
+      c.save();if(!count)c.globalAlpha=.42;fish(x,y-39,1.65,i);c.restore();
+      text(name,x,y+3,21);text(`${where} · ${points} 分`,x,y+30,16);text(count?`已收集 ${count} 条`:'尚未发现',x,y+53,15,'#387079');
+    });
+    text('每 8 秒换天气 · 顺风延长滑翔，阵雨收鱼基础分 +10',480,470,18);
+  }
+}
+function fish(x,y,k=1,id=0){at(x,y,k,()=>{
+  if(id>=2)oval(0,0,25,18,'#fffac066');
+  if(id===3)path('M-7 -4L-15 -17Q2 -17 4 -5Z',paper,ink,2);
+  if(id===4){line('M5 -5Q8 -22 20 -14',ink,2);oval(20,-14,4,4,gold,ink,1)}
+  path('M-8 -4L-19 -10L-17 0L-19 10L-8 4Q6 16 18 0Q6 -16 -8 -4Z',species[id][1],ink,2.6);
+  path('M-8 2Q4 8 14 1Q5 12 -8 2','#ff9142');
+  if(id===1)line('M-7 -3L-6 3M2 -6L3 5',paper,3);
+  if(id===5){oval(-1,-2,3,3,gold);oval(6,2,2,2,paper)}
+  line('M-4 -4L-2 3',paper,2.5);oval(9,-1,2.2,2.2,ink);
+  spark(12,-13,4+Math.sin(clock*6+x*.01)*1.5);
+},Math.sin(clock*4+x*.02)*.12)}
+function obstacle(o){at(o.x,ground,1,()=>{
+  oval(0,2,o.w/2+6,5,'#24394f80');
+  if(o.type==='water'){
+    path('M-44 0Q-38 -9 -18 -7Q-8 -14 12 -8Q37 -8 44 0Q40 8 12 7Q-7 14 -21 7Q-41 7 -44 0Z','#43d6f3',ink);
+    line('M-32 0L-18 -2M4 4L21 2M24 -3H28','white',2.6);
+    oval(-48,7,4,2,'#7ee9ff');oval(39,-9,4,2,'#7ee9ff');
+  }else{
+    box(-28,-39,56,39,'#d95137',4,ink,3.5);
+    line('M-26 -20H26M-8 -37V-21M9 -19V-2','#ffe2aa',3.8);
+    line('M-23 -33H-14M-2 -33H20M-22 -13H1M15 -13H22','#ff9462',3.3);
+  }
+})}
+function heart(x,on){at(x,39,.9,()=>{
+  path('M0 13C-30 -6 -9 -20 0 -9C9 -20 30 -6 0 13Z',on?red:'#b4c6ca',ink,2.5);
+  if(on)line('M-9 -4Q-8 -8 -5 -7',paper,2.5);
+})}
+function record(x){
+  box(x,17,168,44,paper,22,ink,3);
+  at(x+25,39,1,()=>{
+    line('M-9 -8H-14Q-14 3 -5 2M9 -8H14Q14 3 5 2M0 4V10M-6 11H6',ink,2.5);
+    path('M-9 -11H9Q9 5 0 5Q-9 5 -9 -11Z',gold,ink,2.4);
+  });
+  text('最高分',x+71,40,16);text(currentRide().best,x+130,39,21);
+}
+function prize(type,x,y,k=1){at(x,y,k,()=>{
+  oval(0,0,21,21,paper,ink,3);
+  if(type==='magnet'){
+    line('M-9 -10V1A9 9 0 0 0 9 1V-10',ink,10);
+    line('M-9 -10V1A9 9 0 0 0 9 1V-10',red,6);
+    line('M-9 -10V-6M9 -10V-6','#7ce6ff',6);
+  }else if(type==='guard'){
+    path('M0 -14L13 -9Q14 7 0 15Q-14 7 -13 -9Z','#43d7ec',ink,2.5);
+    line('M-6 -1L-1 5L7 -5',paper,4);
+  }else{
+    path('M0 -16L5 -6L16 -5L8 3L10 14L0 9L-10 14L-8 3L-16 -5L-5 -6Z',gold,ink,2);
+    oval(-3,0,1.5,2.4,ink);oval(3,0,1.5,2.4,ink);
+  }
+  spark(15,-15,6);
+})}
+// 远征共用生命与能量。每座岛随机选用两条路线中的一条。
+const islands=[
+  ['风筝湾','BKWKBS','BKWBSK','#fff9e500'],
+  ['珊瑚礁','WKDSKWB','WSDKWKB','#ffbf5530'],
+  ['双峰岛','DKBSWDKS','DSKWDKBS','#ff795544'],
+  ['暮光港','KDSKWDSKB','KSWDKDBKS','#75438855'],
+  ['极光岬','SKDWKDSKDW','SDKBSDKWDK','#20408177']
+];
+let energy=0,dash=0,turbo=0,bounty=0;
+function sail(){
+  resetAir();holds.clear();
+  mode='play';objects=[];effects=[];
+  height=vy=jumps=buffer=shield=magnet=combo=comboTime=road=elapsed=dash=0;
+  const island=islands[stage],route=island[1+Math.floor(Math.random()*2)];
+  speed=320+stage*29;
+  let x=1010;
+  for(const kind of route){
+    const kite=kind==='K',double=kind==='D';
+    const type=kite?'kite':kind==='W'?'water':'brick';
+    objects.push({x,type,w:kite?76:type==='water'?88:56});
+    if(double)objects.push({x:x+155,type:'brick',w:56});
+    for(let i=-2;i<=2;i++)objects.push({type:'fish',x:x+64*i,y:ground-(kite?88:233-i*i*28)});
+    if(kind==='S'||double)objects.push({type:'star',x:x+82,y:ground-333});
+    x+=double?802:638;
+  }
+  endAt=x-250-riderX;
+}
+function boost(){
+  if(ride!==3||mode!=='play'||dash||energy<100)return;
+  energy=0;dash=1.2+turbo*.25;
+}
+function upgrade(i){
+  if(mode!=='dock'||clock-finish<.25)return;
+  chime(440,660,880);
+  if(i===0){lives=Math.min(3,lives+1);bubble=true}
+  if(i===1)turbo++;
+  if(i===2)bounty++;
+  stage++;sail();
+}
+function dock(){
+  box(0,0,960,540,'#092b49c9');
+  text(`${islands[stage][0]} 抵达！`,480,75,44,paper,ink,6);
+  text(`剩余 ${lives} 心    ·    ${score} 分    ·    下一站 ${islands[stage+1][0]}`,480,131,22,paper);
+  const cards=[['港口补给','恢复一颗心','获得一层护盾','#74e5ca'],['涡轮改装','每条鱼充能 +2','冲刺延长 0.25 秒',gold],['赏金合约','每条鱼额外 +5 分','海星额外 +50 分','#ffac89']];
+  cards.forEach(([name,a,b,color],i)=>{
+    const x=210+i*270;
+    box(x-122,184,244,222,ink,26);box(x-122,176,244,222,paper,26,ink,4);
+    oval(x,222,28,28,color,ink,3);text(i+1,x,223,28);
+    text(name,x,281,29);text(a,x,330,20);text(b,x,363,18);
+  });
+  text('点选一项或按 1 / 2 / 3 启航，改装与合约可叠加',480,453,20,paper);
+  text(`涡轮等级 ${turbo}     ·     赏金等级 ${bounty}     ·     能量 ${energy}%`,480,490,17,gold);
+}
+function kiteAt(x){at(x,ground-269+Math.sin(clock*4)*4,1,()=>{
+  line('M0 40Q30 64 53 35T108 22',ink,3);
+  path('M0 -43L-45 -5L0 43L45 -5Z',red,ink,4);
+  path('M0 -41V-5H-42ZM0 -5V40L42 -5Z',gold);
+  line('M-45 -5H45M0 -42V42',ink,2);
+  path('M38 37L53 42L63 31L67 51L53 46L40 55Z',red,ink,2);
+  box(-46,63,92,31,ink,14);text('贴地通过',0,79,16,paper);
+})}
+// 首领赛和普通骑行共用跳跃、收集与结算。关卡成绩单独保存。
+const courses=[
+  ['巨型寄居蟹','越过横移的蟹钳','CCCCCCC','#ffb490'],
+  ['暴躁海鸥王','落地椰子要跳，悬空要贴地','NLNNLLNL','#ffda7c'],
+  ['深海大章鱼','看触手方向，交替跳跃和贴地','THTHTTHHT','#d8b7ff'],
+  ['风暴鲸鱼','双浪之间再跳一次，长按滑翔','WWWWWWW','#81d8ff'],
+  ['机械海龟','收鱼提速，抢先冲过终点','CNHTLCNHTC','#80e2ad'],
+  ['星珊瑚秘境','二段跳摘取 5 颗星','TTTHTWTTHT','#a8f1f0']
+].map(([name,hint,route,color],i)=>{
+  const key='pelicanRide.challenge.'+i;
+  let best=0;
+  try{best=Math.max(0,Number(localStorage.getItem(key))||0)}catch{}
+  return {name,hint,route,color,best,key};
+});
+const currentRide=()=>ride===4?courses[stage]:rides[ride];
+const available=i=>i===5?discovered()===species.length:i<=book.cleared;
+let raceTime=0,pace=0,courseHint='';
+function enterCourse(i){
+  if(!available(i)){courseHint=i===5?'收集全部六种鱼后开启秘境':'先完成前一场首领挑战';return}
+  ride=4;stage=i;checkpoint=0;start();
+}
+function openMap(){mode='map';courseHint=''}
+function home(){mode='intro';if(ride===4)ride=0}
+function courseStart(){
+  let x=1050;
+  pace=0;speed=322+stage*17;
+  weather=[0,1,2,3,0,3][stage];
+  for(const type of courses[stage].route){
+    const low=type==='H'||type==='L';
+    const obstacle={x,type,w:type==='W'?94:66,phase:x/170,clearance:type==='W'?70:type==='T'?72:48};
+    objects.push(obstacle);
+    if(type==='W')objects.push({...obstacle,x:x+168});
+    for(let i=-2;i<=2;i++)objects.push({type:'fish',x:x+i*63,y:ground-(low?86:237-i*i*28)});
+    if(stage===5&&!low)objects.push({type:'star',x:x+68,y:ground-333});
+    x+=type==='W'?865:685;
+  }
+  endAt=x-riderX-293;raceTime=endAt/406;
+}
+function courseEnd(){
+  if(stage===5&&stars<5){end('over');return}
+  const first=stage===5?!book.secret:stage===book.cleared;
+  if(first){
+    if(stage===5)book.secret=1;else book.cleared++;
+    award(0,50);
+  }
+  end('win');
+}
+function courseMap(){
+  box(0,0,960,540,'#103456cb');
+  text('首领冒险',190,58,41,paper);text(`已通过 ${book.cleared} / 5  ·  首通奖励 50 贝壳`,508,59,20,gold);
+  box(758,33,147,48,paper,22);text('返回首页',832,57,21);
+  courses.forEach(({name,color,best},i)=>{
+    const x=183+i%3*297,y=182+Math.floor(i/3)*190,open=available(i);
+    box(x-137,y-76,274,171,ink,23);box(x-137,y-82,274,171,open?paper:'#ccdce0',23,ink,3);
+    box(x-127,y-72,254,85,color,17);boss(i,x,y-30,.64);
+    oval(x-105,y-49,16,16,ink);text(i+1,x-105,y-49,16,paper);
+    text(name,x,y+36,23);
+    const done=i===5?book.secret:i<book.cleared;
+    text(done?`已通过 · 最高 ${best}`:open?'点击挑战':i===5?`图鉴 ${discovered()}/6`:'等待前关通过',x,y+68,17);
+  });
+  text(courseHint||'点击关卡或按 1 – 6 进入 · 图鉴集齐可直达秘境',480,501,20,paper);
+}
+function boss(id,x,y,k){at(x,y,k,()=>{
+  const bob=Math.sin(clock*4)*6;
+  function eye(x,y){oval(x,y,11,13,paper,ink,3);oval(x-3,y,5,7,ink);oval(x-4,y-3,2,2,'white')}
+  if(id===0){
+    for(const n of [-1,1]){
+      line(`M${n*28} 25l${n*27} 6 6 ${15+n*bob}`,ink,9);
+      line(`M${n*36} 15L${n*73} ${bob}`,ink,13);
+      at(n*77,bob,1,()=>path('M-22 -23L-2 -9L12 -28Q35 -4 12 14Q-18 24 -22 -23Z',red,ink,4),n*.35);
+    }
+    oval(12,-12,48,46,'#b36347',ink,4);line('M-23 -21C-13 -68 67 -36 39 -1Q18 21 5 -5Q0 -26 24 -21','#ffcc85',7);
+    oval(-7,13,48,27,'#ff654b',ink,4);eye(-29,-4);eye(0,-4);line('M-24 20Q-12 26 0 19');
+  }else if(id===1){
+    for(const n of [-1,1])at(n*14,0,1,()=>{
+      c.scale(n,1);path('M0 12Q37 -40 96 -24L70 -9L85 -7Q49 30 0 25Z',paper,ink,4);
+      path('M96 -24L70 -9L85 -7L60 8L54 -17Z',ink);
+    },n*bob*.06);
+    oval(0,10,35,35,paper,ink,4);eye(-12,-2);eye(12,-2);
+    path('M-20 7H20L0 29Z',gold,ink);line('M-30 -22L-3 -12M30 -22L3 -12',ink,6);
+    path('M-16 -28L-22 -53L-5 -41L5 -57L17 -37L28 -48L21 -24Z',gold,ink);
+  }else if(id===2){
+    for(let n=-3;n<=3;n++){
+      const d=`M${n*10} 3Q${n*12} ${58+n*bob*.5} ${n*25} 29t${n*5} -6`;
+      line(d,ink,18);line(d,'#a067cd',11);
+    }
+    oval(0,-9,52,45,'#bc80e9',ink,4);oval(-21,-35,13,6,'#ebc7ff');eye(-20,-9);eye(10,-9);
+    oval(-5,15,10,9,'#ef91b4',ink);oval(-5,15,4,4,ink);
+  }else if(id===3){
+    path('M44 7Q69 -2 70 -24L57 -45Q80 -45 87 -31L108 -42Q109 -16 84 -12Q76 43 0 42Z','#278abf',ink,4);
+    oval(-15,3,66,43,'#428ed6',ink,4);path('M-79 14Q-56 59 29 35L-11 20Z',paper,ink);
+    eye(-42,-6);line('M-75 15Q-48 24 -30 14');line('M-8 -38Q-20 -66 -33 -51M-6 -39Q6 -66 18 -53','#e9ffff',6);
+    path('M19 4Q1 12 3 30Q36 21 33 7','#216fba',ink);
+  }else if(id===4){
+    for(const n of [-1,1]){oval(n*36,30,21,21,ink);oval(n*36,30,12,12,'#97baba');at(n*36,30,1,()=>line('M0 -9V9M-9 0H9',ink,4),clock*8)}
+    path('M-54 15Q-46 -70 27 -40Q63 -27 68 15Z','#2dada0',ink,5);
+    path('M-21 -19L0 -33L26 -16L17 9H-11Z',gold,ink,4);line('M26 -16L51 -13M-21 -19L-40 -18',ink,4);
+    box(-80,-13,52,41,'#87dab0',17,ink,4);box(-83,-6,43,15,ink,7);line('M-74 1H-55','#74ffff',5);box(-51,13,124,10,'#98afbf',4,ink);
+    path(`M74 6L${100+bob} 13L74 20Z`,red,ink);
+  }else{
+    for(let i=0;i<6;i++){const a=i*tau/6+clock*.4;fish(Math.cos(a)*69,Math.sin(a)*38,.92,i)}
+    prize('star',0,0,1.3);
+  }
+})}
+function courseScene(){
+  if(stage===5){
+    box(0,0,960,540,'#29164faa');
+    repeatLayer(168,.56,()=>{
+      for(let i=0;i<3;i++)at(i*52,407,.75+.16*i,()=>{
+        const d='M0 0V-83M0 -30Q-34 -39 -27 -64M-24 -39L-40 -49M0 -48Q27 -52 24 -77';
+        line(d,ink,15);line(d,['#f18dad','#7ae8e5','#bc97ff'][i],9);
+        for(let j=0;j<4;j++)oval(j*11, -95-(clock*31+j*62)%186,3+j,3+j,null,'#adfcff99',2);
+      });
+    });
+  }else{
+    const x=stage===4?Math.max(86,Math.min(853,riderX+elapsed*406-road)):823+Math.sin(clock*2)*20;
+    const y=stage===4?339:stage===1?215:265;
+    boss(stage,x,y+Math.sin(clock*3)*9,stage===4?.76:1.15);
+  }
+  const left=endAt-road+riderX;
+  if(left<980){
+    line(`M${left} 255V451`,ink,6);
+    for(let i=0;i<4;i++)for(let j=0;j<3;j++)box(left+15*i,255+15*j,15,15,(i+j)%2?ink:paper);
+  }
+}
+function courseObstacle(o){
+  at(o.x,ground,1,()=>{
+    oval(0,2,o.w/2+5,5,'#10294166');
+    if(o.type==='C'){
+      path('M-32 -55L-8 -35L13 -59Q49 -29 21 -7Q-4 11 -26 -9Q-41 -24 -32 -55Z',red,ink,4);
+      line('M-25 -31Q-28 -17 -12 -13','#ffbb8a',4);
+    }else if(o.type==='T'||o.type==='H'){
+      const high=o.type==='H';
+      at(0,high?-324:0,1,()=>{
+        if(high)c.scale(1,-1);
+        line('M-12 16Q-30 -97 23 -66',ink,38);line('M-12 16Q-30 -97 23 -66','#ae6cd9',31);
+        for(let i=0;i<4;i++)oval(-6+i*i*2,-10-i*17,6,5,'#ffbbd4',ink,2);
+      });
+    }else if(o.type==='W'){
+      path('M-54 0Q-34 -97 34 -83Q-4 -50 49 0Z','#169ec5',ink,4);
+      path('M-42 -33Q-17 -92 34 -83L25 -59L11 -65L-2 -47L-9 -58Z',paper,ink,2);
+      line('M-34 -10Q-31 -36 -18 -36M-6 -32L13 -9','#85edff',5);
+    }else{
+      const y=o.type==='L'?-250:-29-Math.max(0,o.x-riderX-212)*.82;
+      if(y< -70&&o.type==='N')line('M-25 -4H25',red,6);
+      oval(0,y,28,28,'#b76a3c',ink,4);oval(-10,y-5,4,4,ink);oval(-3,y+6,4,4,ink);oval(5,y-6,4,4,ink);
+      path(`M0 ${y-26}q-23 -22 -33 -3q22 9 33 3q22 -24 36 -3q-22 7 -36 3`,'#58c676',ink);
+    }
+    if(o.type==='H'||o.type==='L'){
+      box(-42,-178,84,28,ink,13);text('贴地',0,-164,17,paper);
+    }
+  });
+}
+
+let audio;
+function enableAudio(){
+  if(book.muted)return;
+  try{
+    audio??=new AudioContext();
+    if(audio.state==='suspended')audio.resume().catch(()=>{});
+  }catch{}
+}
+function chime(...notes){
+  if(book.muted||!audio||audio.state==='closed')return;
+  notes.forEach((hz,i)=>{
+    const tone=audio.createOscillator(),volume=audio.createGain(),t=audio.currentTime+i*.085;
+    tone.type='triangle';tone.frequency.setValueAtTime(hz,t);
+    volume.gain.setValueAtTime(0,t);volume.gain.linearRampToValueAtTime(.095,t+.008);
+    volume.gain.exponentialRampToValueAtTime(.0001,t+.19);
+    tone.connect(volume).connect(audio.destination);tone.start(t);tone.stop(t+.2);
+  });
+}
+function mute(){book.muted=book.muted?0:1;saveBook();enableAudio();chime(660,880)}
+function hud(){
+  box(717,69,219,30,ink,15);text(skies[weather][0]+' · '+skies[weather][1],826,84,16,paper);
+  box(730,95,193*(1-skyTime/8),3,gold,1);
+  box(19,17,146,44,paper,22,ink);fish(48,40,.8);text(score,110,39,23);
+  box(181,17,210,44,ink,22);
+  text(ride===2?`${stage+1}  ${stages[stage].task}  ${progress()}/${stages[stage].goal}`:ride===3?`${stage+1}/5  ${islands[stage][0]}`:currentRide().name,286,39,20,paper);
+  box(408,17,144,44,paper,22,ink);
+  if(ride===1)text(`${Math.ceil(remaining)} 秒`,480,39,23,remaining<=10?red:ink);
+  else for(let i=0;i<3;i++)heart(443+37*i,i<lives);
+  box(562,17,137,44,ink,22);shell(585,40,.8);text(book.shells,648,39,19,gold);
+  record(708);
+  if(height){
+    for(const [x,label] of [[588,'← 后翻'],[718,'前翻 →']]){
+      box(x,106,122,51,spin||tricks===2?'#a9c9cc':gold,19,ink);text(label,x+61,132,21);
+    }
+    box(600,166,228,8,ink,4);box(602,168,224*Math.max(0,glide)/glideDuration(),4,'#69ffce',2);
+  }
+  box(893,15,50,48,ink,16);line('M912 31V47M924 31V47',paper,5);
+  if(combo){
+    box(32,68,121,34,ink,15);text(`${combo} 连击  ×${multiplier()}`,92,84,16,gold);
+    box(42,97,100*comboTime/1.65,4,gold,2);
+  }
+  if(ride>=2){
+    box(189,66,194,8,ink,4);box(191,68,190*Math.min(1,road/endAt),4,gold,2);
+  }
+  box(21,475,144,36,ink,18);text('跳跃',62,493,17,paper);
+  for(let i=0;i<2;i++)at(103+i*31,493,1,()=>line('M-8 3L0 -5L8 3',i<2-jumps?gold:'#577189',5));
+  if(magnet>0){box(184,475,125,36,ink,18);prize('magnet',204,493,.7);text(`吸鱼 ${Math.ceil(magnet)}s`,262,493,17,paper)}
+  if(bubble){box(322,475,119,36,ink,18);prize('guard',342,493,.7);text('护盾 ×1',395,493,17,paper)}
+  if(ride===3){
+    box(720,458,222,65,ink,24);
+    box(728,465,206,50,dash?'#7de7db':energy===100?gold:'#42617d',20);
+    text(dash?'疾驰中':`冲刺 X  ${energy}%`,831,488,21,dash||energy===100?ink:paper);
+    if(energy&&!dash)box(746,506,1.7*energy,4,paper,2);
+    box(452,475,253,36,ink,18);text(dash?'冲刺免伤 · 双倍得分':energy===100?'按 X 或点右侧冲刺':'收鱼充能 · 风筝下别跳',579,493,17,paper);
+  }else if(ride===4){
+    box(196,471,742,45,ink,21);
+    const status=stage===4?`海龟还剩 ${Math.max(0,raceTime-elapsed).toFixed(1)} 秒`:stage===5?`海星 ${stars} / 5`:`第 ${stage+1} 关`;
+    text(status,313,493,19,gold);text(courses[stage].hint,661,493,20,paper);
+  }else if(elapsed<2.7){
+    box(484,475,452,36,ink,18);
+    text(ride===2?`${stages[stage].name} · ${stages[stage].hint}`:ride===1?'高处海星值 100 分，撞击扣 3 秒':'连续收鱼，每 5 条提升倍率，最高 4 倍',710,493,17,paper);
+  }
+}
+function menu(){
+  at(626,66+Math.sin(clock*2)*3,.78,()=>{
+    c.transform(1,0,-.09,1,0,0);
+    box(-119,-78,238,30,ink,15);text('P E L I C A N   R I D E',0,-62,16,paper);
+    text('鹈鹕飞车',0,14,76,ink,ink,14);text('鹈鹕飞车',0,6,76,paper,ink,12);
+    spark(-183,-15,15,gold);spark(183,18,18,gold);
+  },-.045);
+  rides.forEach((r,i)=>{
+    const y=120+i*86,active=ride===i;
+    box(397,y+5,491,78,ink,21);box(397,y,491,78,active?r.color:paper,21,ink,3.5);
+    oval(439,y+39,27,27,active?paper:r.color,ink,2.5);
+    at(439,y+39,1,()=>{
+      if(i===3){path('M-19 8H19L9 17H-10Z',ink);path('M-2 -18V4H-17ZM3 -12L17 4H3Z',red,ink,2)}
+      if(i===0)line('M0 0C-20 -32 -24 32 0 0C20 -32 24 32 0 0',ink,5);
+      if(i===1){oval(0,2,14,14,null,ink,3);line('M-4 -16H4M0 -16V-12M0 -6V2L6 5',ink,3)}
+      if(i===2){line('M-9 -15V16',ink,4);path('M-7 -13L15 -6L-7 3Z',red,ink,2)}
+    });
+    text(r.name,534,y+27,25);text(r.rule,585,y+55,17);
+    text('最高分',770,y+25,14);text(r.best,770,y+51,21);
+    box(817,y+16,48,46,ink,15);path(`M834 ${y+28}l17 11 -17 11Z`,paper);
+  });
+  box(39,92,347,55,ink,23);box(39,87,347,54,red,23,ink,3);
+  text('首领冒险  B',169,114,24,paper);text(`${book.cleared}/5`,314,114,22,gold);
+  box(820,32,120,46,ink,20);text(book.muted?'静音  M':'音效  M',880,55,18,paper);
+  box(39,26,167,53,ink,21);text('游戏玩法  H',122,53,21,paper);
+  box(216,26,170,53,gold,21,ink);text('骑行护照  C',301,53,21);
+  box(40,470,880,47,ink,22);
+  box(43,473,216,41,gold,20);shell(66,494,.78);text(`车库 G · ${book.shells}`,158,494,18);
+  box(269,473,212,41,'#9de6dc',20);text(`每日 D · ${completed()}/3`,375,494,18);
+  box(491,473,212,41,'#ffc297',20);text(`图鉴 F · ${discovered()}/6`,597,494,18);
+  text('制作人员：文科',816,494,19,paper);
+}
+function handbook(){
+  const guide=mode==='guide';
+  box(0,0,960,540,'#102b48a8');box(49,28,862,486,paper,31,ink,5);
+  text(guide?'游戏玩法':'骑行护照',193,81,36);
+  box(746,54,133,52,ink,22);text('返回首页',812,80,21,paper);
+  if(guide){
+    const lines=[
+      ['起跳','↑ / W / 空格或轻触起跳，再按二段跳。长按滑翔，P 暂停。'],
+      ['特技','空中按 ← 后翻 150 分、→ 前翻 100 分，最多两圈。完整落地再加 100 分。'],
+      ['避障','跳过砖块和水坑，遇到风筝要贴地。双障碍可在最高点再跳。'],
+      ['得分','鱼值 10 至 80 分，连收 5 条升一档，最高 4 倍。二段跳摘星得 100 分。'],
+      ['道具','磁铁吸鱼 6 秒，护盾抵挡一次撞击。'],
+      ['无尽骑行','三颗心，越骑越快。撞击会打断连击并损失一颗心。'],
+      ['限时抢鱼','45 秒内争取高分，每次撞击扣 3 秒。'],
+      ['海岸闯关','依次收 16 条鱼、连续避障 4 次、摘 4 颗星。失败可重试本站。'],
+      ['群岛远征','五岛共用三颗心。收鱼蓄满能量，按 X 或点冲刺，免伤且得分翻倍。']
+    ];
+    lines.forEach(([a,b],i)=>{
+      const y=135+i*38;
+      box(83,y-17,116,34,i<4?'#a8e6e2':'#ffdb77',13);text(a,141,y,18);text(b,541,y,17);
+    });
+    text('制作人员：文科',480,479,19);
+  }else{
+    text('点选配色或按 1 – 5 换装',518,81,20);
+    oval(240,405,141,10,'#15375033');at(240,402,1.45,rider);
+    text(`当前 · ${suits[book.suit][0]}`,240,448,22);
+    suits.forEach(([name,color,goal,k,target],i)=>{
+      const y=153+i*66,active=i===book.suit,open=unlocked(i);
+      box(406,y-28,461,56,active?'#ffe594':'#e3f2ee',16,active?ink:null);
+      oval(439,y,16,16,color,ink,2);text(name,507,y,20);
+      text(open?goal:`${goal} ${book[k]}/${target}`,663,y,17);
+      text(active?'已穿戴':open?'穿戴':'待解锁',816,y,17,open?ink:'#52657a');
+    });
+    text('配色仅改变外观，进度保存在当前浏览器',638,474,16);
+  }
+}
+function panel(){
+  const paused=mode==='pause',passed=mode==='clear',won=mode==='win';
+  const title=paused?'暂停骑行':passed?'本站达成':won&&ride===4?'挑战成功':won?(ride===3?'征服五岛':'海岸全通关'):ride===1?'时间到':ride===2?'挑战未完成':'骑行结束';
+  box(0,0,960,540,'#082c4699');box(206,95,548,359,ink,33);box(206,86,548,359,paper,33,ink,4);
+  box(341,106,278,38,currentRide().color,19,ink);
+  text(ride===2?`第 ${stage+1} 站 · ${stages[stage].name}`:ride===3?`远征 ${stage+1}/5 · ${islands[stage][0]}`:currentRide().name,480,125,19);
+  text(title,480,190,49);spark(281,190,17,gold);spark(679,190,17,gold);
+  text(`得分 ${score}    最高分 ${currentRide().best}    贝壳 +${earned}`,480,249,21);
+  text(ride===2?`${stages[stage].task}  ${progress()} / ${stages[stage].goal}`:`收鱼 ${fishCount} 条    海星 ${stars} 颗    最长连击 ${peak}`,480,290,20);
+  text(ride===4?(won?'已通关 · 可在冒险地图重玩':courses[stage].hint):passed?`下一站 · ${stages[stage+1].hint}`:ride===3?`涡轮 ${turbo} 级 · 赏金 ${bounty} 级 · 三心跨岛共用`:paused?'空中可再跳一次，连续收鱼提升倍率':'',480,326,17);
+  box(245,355,202,62,ink,27);text(ride===4?'冒险地图':'选择模式',346,386,23,paper);
+  box(465,355,250,62,red,27,ink,3);
+  text(paused?'继续骑行':ride===4?(won&&stage<4?'下一关':'再试本关'):passed?'前往下一站':ride===2&&!won?'重试本站':'再来一局',590,386,24,paper);
+}
+
+// 收鱼路线包含平地、单跳弧线和需要二段跳的高处奖励。
+function spawn(){
+  if(ride===2&&group>=stages[stage].groups)return;
+  const n=group++,rush=ride===1,tour=ride===2;
+  const flat=rush?n%3===0:!tour&&n%5===3;
+  const high=tour?stage===2:rush?n%2===1:n%4===2;
+  const pair=!flat&&(tour?stage===1&&n%2===1:!rush&&n%6===4);
+  const water=tour?n%2===1:Math.random()<.5;
+  if(!flat){
+    objects.push({type:water?'water':'brick',x:next,w:water?88:56});
+    if(pair)objects.push({type:'brick',x:next+158,w:56});
+  }
+  const count=rush?4:2;
+  for(let i=-count;i<=count;i++){
+    const rise=flat?86:233-115*(i/count)**2;
+    objects.push({type:'fish',x:next+i*(rush?49:66),y:ground-rise});
+  }
+  if(high)objects.push({type:'star',x:next+68,y:ground-333});
+  if(n%4===0||n%4===2){
+    objects.push({type:n%4===0?'magnet':'guard',x:next-272,y:ground-91});
+  }
+  next+=pair?790:rush?577:tour?665:Math.max(590,speed*1.48)+Math.random()*125;
+}
+function start(){
+  weather=skyTime=fishSerial=0;
+  resetAir();holds.clear();earned=0;
+  mode='play';objects=[];effects=[];lives=3;score=checkpoint;
+  road=height=vy=shield=buffer=group=jumps=combo=comboTime=peak=magnet=0;
+  fishCount=stars=streak=elapsed=0;bubble=false;remaining=45;
+  energy=dash=turbo=bounty=0;
+  if(ride===4){courseStart();return}
+  if(ride===3){stage=0;sail();return}
+  next=990;speed=ride===1?412:ride===2?315+stage*38:315;
+  endAt=Infinity;
+  if(ride===2){
+    while(group<stages[stage].groups)spawn();
+    endAt=next-250-riderX;
+  }else spawn();
+  for(let x=420;x<660;x+=76)objects.push({type:'fish',x,y:ground-85});
+}
+function select(i){ride=i;stage=checkpoint=0;start()}
+function end(state){
+  mode=state;finish=clock;shield=0;
+  if(['clear','win','dock'].includes(state))chime(523,659,784,1047);
+  if(state==='win'&&ride!==4){advance(ride===2?'coast':'islands',1);saveBook()}
+}
+function action(){
+  if(mode==='play'){
+    if(!height)buffer=.11;
+    else if(jumps===1){
+      chime(523,698);jumps=2;vy=Math.max(vy,Math.min(580,Math.sqrt(Math.max(0,3000*(218-height)))));
+      effects.push({x:riderX,y:ground-height,time:.48,label:'二段跳'});
+    }else if(vy<0&&height<50)buffer=.1;
+  }else if(mode==='intro')select(ride);
+  else if(mode==='pause')mode='play';
+  else if(mode!=='dock'&&clock-finish>.32){
+    if(ride===4){if(mode==='win'&&stage<4)stage++;start();return}
+    if(mode==='clear'){stage++;checkpoint=score}
+    if(mode==='win'){stage=checkpoint=0}
+    start();
+  }
+}
+window.addEventListener('keydown',e=>{
+  if(e.repeat)return;
+  if(e.code==='KeyM'){mute();return}
+  enableAudio();
+  if(mode==='intro'&&e.code==='KeyB'){openMap();return}
+  if(mode==='map'){
+    if(e.code==='Escape')home();
+    else if(/^Digit[1-6]$/.test(e.code))enterCourse(Number(e.code.slice(-1))-1);
+    return;
+  }
+  if(mode==='daily'||mode==='atlas'){
+    if(['Escape','Enter','KeyD','KeyF'].includes(e.code))mode='intro';
+    return;
+  }
+  if(mode==='intro'&&['KeyD','KeyF'].includes(e.code)){refreshDay();mode=e.code==='KeyD'?'daily':'atlas';return}
+  if(mode==='garage'){
+    if(['Escape','KeyG','Enter'].includes(e.code))mode='intro';
+    else if(/^Digit[123]$/.test(e.code))buy(Number(e.code.slice(-1))-1);
+    return;
+  }
+  if(mode==='intro'&&e.code==='KeyG'){garageTip='';mode='garage';return}
+  if(mode==='play'&&['ArrowRight','ArrowLeft'].includes(e.code)){e.preventDefault();flip(e.code==='ArrowRight'?1:-1);return}
+  if(mode==='play'&&['ArrowUp','KeyW','Space','Enter'].includes(e.code))holds.add(e.code);
+  if(mode==='guide'||mode==='book'){
+    if(['Escape','Enter','KeyH','KeyC'].includes(e.code))mode='intro';
+    else if(mode==='book'&&/^Digit[1-5]$/.test(e.code))equip(Number(e.code.slice(-1))-1);
+    return;
+  }
+  if(mode==='intro'&&['KeyH','KeyC'].includes(e.code))mode=e.code==='KeyH'?'guide':'book';
+  else if(mode==='dock'&&/^Digit[123]$/.test(e.code))upgrade(Number(e.code.slice(-1))-1);
+  else if(e.code==='KeyX')boost();
+  else if(mode==='intro'&&/^Digit[1234]$/.test(e.code))select(Number(e.code.slice(-1))-1);
+  else if(mode==='intro'&&['ArrowLeft','ArrowRight','ArrowDown'].includes(e.code))ride=(ride+(e.code==='ArrowLeft'?rides.length-1:1))%rides.length;
+  else if(['ArrowUp','KeyW','Space','Enter'].includes(e.code)){e.preventDefault();action()}
+  else if(['KeyP','Escape'].includes(e.code)){
+    if(mode==='play')mode='pause';else if(mode==='pause')mode='play';else if(ride===4)openMap();else home();
+  }
+});
+window.addEventListener('keyup',e=>holds.delete(e.code));
+window.addEventListener('blur',()=>holds.clear());
+for(const event of ['pointerup','pointercancel'])window.addEventListener(event,e=>holds.delete(e.pointerId));
+canvas.addEventListener('pointerdown',e=>{
+  if((!e.isPrimary&&mode!=='play')||e.button!==0)return;
+  const rect=canvas.getBoundingClientRect(),x=(e.clientX-rect.left)*960/rect.width,y=(e.clientY-rect.top)*540/rect.height;
+  if(mode==='intro'&&x>=820&&x<=940&&y>=32&&y<=78){mute();return}
+  enableAudio();
+  if(mode==='map'){
+    if(x>=758&&x<=905&&y>=33&&y<=81){home();return}
+    const col=Math.round((x-183)/297),row=Math.round((y-182)/190);
+    if(col>=0&&col<3&&row>=0&&row<2&&Math.abs(x-183-col*297)<=137&&Math.abs(y-185-row*190)<=86)enterCourse(col+row*3);
+  }else if(mode==='daily'||mode==='atlas'){
+    if(x>=746&&x<=879&&y>=54&&y<=106)mode='intro';
+  }else if(mode==='garage'){
+    if(x>=746&&x<=879&&y>=54&&y<=106)mode='intro';
+    else if(x>=634&&x<=854){
+      const i=Math.round((y-169)/97);
+      if(i>=0&&i<3&&Math.abs(y-169-i*97)<=27)buy(i);
+    }
+  }else if(mode==='guide'||mode==='book'){
+    if(x>=746&&x<=879&&y>=54&&y<=106)mode='intro';
+    else if(mode==='book'&&x>=406&&x<=867){
+      const i=Math.round((y-153)/66);
+      if(Math.abs(y-153-i*66)<=28)equip(i);
+    }
+  }else if(mode==='intro'){
+    if(x>=39&&x<=386&&y>=87&&y<=147){openMap();return}
+    if(y>=470&&y<=517&&x>=269&&x<=703){refreshDay();mode=x<486?'daily':'atlas';return}
+    if(x>=40&&x<=260&&y>=470&&y<=517){garageTip='';mode='garage';return}
+    if(y>=26&&y<=79&&x>=39&&x<=386){mode=x<211?'guide':'book';return}
+    const i=Math.floor((y-120)/86);
+    if(x>=397&&x<=888&&i>=0&&i<rides.length&&(y-120)%86<83)select(i);
+  }else if(mode==='dock'){
+    const i=Math.round((x-210)/270);
+    if(i>=0&&i<3&&Math.abs(x-210-i*270)<=122&&y>=176&&y<=406)upgrade(i);
+  }else if(mode==='play'){
+    if(x>=883&&y<75)mode='pause';
+    else if(height&&y>=103&&y<=162&&x>=584&&x<=845)flip(x<714?-1:1);
+    else if(ride===3&&x>=710&&y>=450)boost();
+    else{holds.add(e.pointerId);action()}
+  }else if(y>=349&&y<=426){
+    if(x>=245&&x<=447){if(ride===4)openMap();else home()}else if(x>=465&&x<=715)action();
+  }
+});
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&mode==='play')mode='pause'});
+function collect(o){
+  o.gone=true;
+  let points=0,label='';
+  if(o.type==='fish'){
+    chime(590+(combo%6)*61);
+    if(ride===4&&stage===4)pace=Math.min(104,pace+23);
+    fishCount++;combo++;peak=Math.max(combo,peak);comboTime=1.65;
+    advance('total',book.total+1);
+    if(combo>book.chain)advance('chain',combo);
+    const id=o.species??0;
+    book['fish'+id]++;
+    mission('fish');mission('combo',combo);if(id>=2)mission('rare');
+    points=(species[id][2]+(weather===2?10:0))*multiplier()+5*bounty;
+    if(ride===3&&!dash)energy=Math.min(100,energy+10+2*turbo);
+  }else if(o.type==='star'){chime(740,988);stars++;mission('star');points=100+50*bounty}
+  else if(o.type==='magnet'){magnet=6;label='磁铁'}
+  else{bubble=true;label='护盾'}
+  points=award(points,o.type==='fish'?1:o.type==='star'?5:0);
+  effects.push({x:o.x,y:o.y,time:.52,label:label||`+${points}`});
+}
+function hazard(o,d){
+  const gap=Math.max(0,Math.abs(Math.abs(d)-51)-o.w/2);
+  let hit;
+  if(o.type==='H'||o.type==='L')hit=Math.abs(d)<77&&height>30;
+  else if(ride===4)hit=gap<18&&height<o.clearance;
+  else if(o.type==='kite')hit=Math.abs(d)<78&&height>37;
+  else if(o.type==='water')hit=height<4&&gap<2;
+  else hit=Math.hypot(gap,Math.max(0,height+30-39))<28;
+  if(hit&&!o.hit){
+    o.hit=true;streak=0;
+    if(shield||dash)return;
+    chime(230,139);
+    let label;
+    if(bubble){bubble=false;label='格挡'}
+    else{
+      combo=comboTime=0;
+      if(ride===1){remaining=Math.max(0,remaining-3);label='-3 秒'}
+      else{lives--;label='-1'}
+    }
+    shield=.85;
+    effects.push({x:riderX+57,y:ground-height-110,time:.6,label});
+  }
+  if(!o.passed&&d<-(82+o.w/2)){
+    o.passed=true;if(!o.hit){streak++;mission('avoid')}
+  }
+}
+function update(dt){
+  if(mode==='pause')return;
+  clock+=dt;
+  if(mode!=='play'){if(mode==='intro')road+=dt*132;return}
+  elapsed+=dt;skyTime+=dt;
+  if(skyTime>=8){weather=(weather+1)%skies.length;skyTime-=8}
+  if(ride===4&&stage===4){
+    if(elapsed>=raceTime){end('over');return}
+    pace=Math.max(0,pace-38*dt);speed=362+pace;
+  }
+  if(ride===0)speed=Math.min(485,speed+dt*4);
+  if(ride===1){remaining-=dt;if(remaining<=0){remaining=0;end('over');return}}
+  dash=Math.max(0,dash-dt);
+  const dx=speed*dt*(dash?1.45:1);
+  road+=dx;next-=dx;shield=Math.max(0,shield-dt);magnet=Math.max(0,magnet-dt);
+  comboTime=Math.max(0,comboTime-dt);if(!comboTime)combo=0;
+  if(buffer>0&&!height){chime(392,523);vy=678;jumps=1;buffer=0;glide=glideDuration()}
+  buffer=Math.max(0,buffer-dt);
+  if(jumps)airborne(dt);
+  for(const e of effects){e.time-=dt;e.y-=dt*62;e.x-=dx*.35}
+  effects=effects.filter(e=>e.time>0);
+  for(const o of objects){
+    if(o.type==='C')o.x+=12*(Math.sin(elapsed*3+o.phase)-Math.sin((elapsed-dt)*3+o.phase));
+    o.x-=dx;
+    if(o.type==='fish'&&o.species===undefined&&o.x<=985){
+      fishSerial++;
+      o.species=fishSerial%5===0?skies[weather][2]:fishSerial%3===0?1:0;
+    }
+    const d=o.x-riderX,dy=o.y-(ground-height-91),reach=o.type==='fish'?10*book.net:0;
+    if(o.w){
+      hazard(o,d);
+      if(!lives||remaining<=0){end('over');return}
+    }else if(o.type==='star'){
+      if(jumps===2&&Math.abs(d)<58&&Math.abs(dy)<54)collect(o);
+    }else if(Math.abs(d)<52+reach&&Math.abs(dy)<77+reach)collect(o);
+    else if(o.type==='fish'&&magnet&&Math.hypot(d,dy)<252){
+      o.x-=d*dt*10;o.y-=dy*dt*10;
+    }
+    if(ride===2&&progress()>=stages[stage].goal){end(stage===stages.length-1?'win':'clear');return}
+  }
+  objects=objects.filter(o=>!o.gone&&o.x>-70);
+  if(road>=endAt){
+    if(ride===4)courseEnd();
+    else end(ride===2?'over':stage===islands.length-1?'win':'dock');
+  }
+  else if(ride<2&&next<1240)spawn();
+}
+function draw(){
+  coast();
+  if(mode==='map'){courseMap();return}
+  if(mode==='daily'||mode==='atlas'){journal();return}
+  if(mode==='garage'){garage();return}
+  if(mode==='guide'||mode==='book'){handbook();return}
+  if(mode==='intro'){
+    oval(203,452,147,10,'#17334866');at(203,449,1.48,rider);menu();return;
+  }
+  if(ride===3){
+    box(0,0,960,540,islands[stage][3]);
+    if(stage===4)for(let i=0;i<22;i++)spark((i*347)%960,76+i*8,4+Math.sin(i+clock*3)*2);
+    if(dash)for(let i=0;i<12;i++){
+      const x=180-(i*83+road*2)%220;
+      box(x,ground-height-20-i*14,65,4,i%2?gold:paper,2);
+    }
+  }
+  if(ride===2&&stage)box(0,0,960,540,stage===1?'#ff924933':'#56409a55');
+  weatherLayer();
+  if(ride===4)courseScene();
+  for(const o of objects){
+    if(o.gone||o.x>1010)continue;
+    if(ride===4&&o.w)courseObstacle(o);
+    else if(o.type==='kite')kiteAt(o.x);
+    else if(o.w)obstacle(o);
+    else if(o.type==='fish')fish(o.x,o.y+Math.sin(clock*5+o.x*.015)*3,1,o.species);
+    else prize(o.type,o.x,o.y+Math.sin(clock*4)*4);
+  }
+  oval(riderX,ground+3,85-height*.21,7,'#17334860');
+  if(bubble)oval(riderX,ground-height-97,115,113,'#7df5ff42','#b9fbff',5);
+  c.save();if(shield&&Math.floor(shield*12)%2)c.globalAlpha=.44;
+  if(gliding){
+    at(riderX,ground-height-116,1,()=>{
+      path('M-20 0Q-88 -68 -149 -38Q-136 -23 -103 -23L-123 -16Q-100 1 -74 -4L-88 4Q-52 17 -20 0Z',paper,ink);
+      line('M-49 15H-136M-77 26H-158',paper,3);
+    });
+  }
+  at(riderX,ground-height-96,1,()=>at(0,96,1,rider),spin*tau*turn-vy*.00015);c.restore();
+  for(const e of effects){
+    c.globalAlpha=Math.min(1,e.time*5);text(e.label,e.x,e.y,21,e.label[0]==='-'?'#ff766d':gold,ink,5);
+    spark(e.x-29,e.y-7,6);spark(e.x+29,e.y+3,5);c.globalAlpha=1;
+  }
+  hud();if(mode==='dock')dock();else if(mode!=='play')panel();
+}
+let last=0;
+let nextDayCheck=0;
+function frame(now){
+  if(now>=nextDayCheck){refreshDay();nextDayCheck=now+1000}
+  let dt=Math.min(.08,(now-last)/1000);last=now;
+  while(dt>0){const step=Math.min(dt,1/120);update(step);dt-=step}
+  draw();
+  if(clock<noticeUntil&&['play','win','over','clear'].includes(mode)){
+    const y=mode==='play'?104:485;
+    box(303,y-21,354,42,gold,21,ink);text(notice,480,y,20);
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
